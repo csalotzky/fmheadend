@@ -15,17 +15,17 @@ These requirements apply to all three installation methods.
 
 | Item | Requirement |
 |---|---|
-| Computer | Raspberry Pi with a 64-bit Linux environment and usable I²C/SPI interfaces |
+| Computer | Raspberry Pi with a 64-bit Linux environment and usable UART/SPI interfaces |
 | RAM | 2 GB recommended |
 | OS | **Raspberry Pi OS Lite (64-bit)** is the primary target; other Linux distributions are not yet installation-tested |
 | Python | 3.11 or later |
 | Access | Internet access and a user account with `sudo` privileges |
-| Controller | FMheadend Controller connected through I²C and SPI |
+| Controller | FMheadend Controller connected through UART and SPI |
 | Optional sources | Network, local storage and/or ALSA devices as needed |
 
 Development has taken place on both Raspberry Pi 3B and Raspberry Pi 4.
 Raspberry Pi Zero 2 (W) and Pi 5 still need performance testing.
-Actual capacity depends on active channels and DSP workload, not just I²C/SPI
+Actual capacity depends on active channels and DSP workload, not just UART/SPI
 compatibility. Only Pi 2 variants capable of running the required 64-bit OS are
 eligible for installation.
 
@@ -94,7 +94,7 @@ sudo apt install git build-essential cmake pkg-config \
   gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-  gstreamer1.0-libav gstreamer1.0-alsa alsa-utils i2c-tools \
+  gstreamer1.0-libav gstreamer1.0-alsa alsa-utils \
   lsp-plugins-lv2
 ```
 
@@ -145,13 +145,13 @@ sudo groupadd --system --force fmheadend
 id fmheadend >/dev/null 2>&1 || \
   sudo useradd --system --gid fmheadend --home-dir /var/lib/fmheadend \
     --no-create-home --shell /usr/sbin/nologin fmheadend
-sudo usermod -aG i2c,spi,audio fmheadend
+sudo usermod -aG dialout,spi,audio fmheadend
 sudo install -d -o fmheadend -g fmheadend -m 0750 /var/lib/fmheadend
 sudo install -d -o fmheadend -g fmheadend -m 0750 /var/lib/fmheadend/audio-profiles/custom
 sudo install -d -m 0755 /opt/fmheadend /etc/fmheadend
 ```
 
-Confirm that the device groups exist and that the service account can access the actual I²C, SPI and ALSA devices. Group ownership and SPI/I²C device names depend on the OS configuration.
+Confirm that the device groups exist and that the service account can access the actual UART, SPI and ALSA devices. Group ownership and SPI/UART device names depend on the OS configuration.
 
 | Path | Purpose |
 |---|---|
@@ -250,9 +250,9 @@ stdin is redirected. Existing files require explicit `--overwrite` to replace.
 Authentication protects both the WebUI and REST API. HTTP Basic Authentication does
 not encrypt credentials; use HTTPS for access across untrusted networks.
 
-#### 2.3.9 Configure I²C and SPI
+#### 2.3.9 Configure UART and SPI
 
-FMheadend requires I²C and SPI to be enabled, with the SPI transfer buffer increased
+FMheadend requires UART and SPI to be enabled, with the SPI transfer buffer increased
 to 8192 bytes. The supplied `tools/setup_pi.py` utility configures these settings
 automatically.
 
@@ -269,8 +269,8 @@ sudo python3 tools/setup_pi.py
 sudo reboot
 ```
 
-The utility updates `/boot/firmware/config.txt` and `cmdline.txt`, configures automatic
-loading of `i2c-dev`, creates backups, enables SPI0 and sets `spidev.bufsiz=8192`.
+The utility backs up changed boot files, enables UART0 and SPI0 and sets
+`spidev.bufsiz=8192`.
 On Pi Zero/Zero 2 W and Pi 1–4, dynamic core clock changes can make the actual SPI
 clock differ from the requested rate. The setup utility sets
 [`core_freq_fixed=1`](https://www.raspberrypi.com/documentation/computers/config_txt.html#overclocking)
@@ -280,29 +280,14 @@ For testing, `--keep-core-clock` leaves all existing core clock settings untouch
 and adds none, even with `--overwrite-existing`. It does not undo an existing
 `core_freq_fixed=1` setting.
 
-Its model-dependent I²C defaults are:
+The Controller uses UART0 (`/dev/ttyAMA0`) on GPIO14/15 at 115200 8N1. Setup removes the
+serial console from this port. On pre-Pi 5 models, `miniuart-bt` keeps
+onboard Bluetooth enabled on the mini UART at reduced bandwidth. The mini UART
+needs a fixed core clock. If you use `--keep-core-clock`, provide a fixed clock
+in your existing configuration.
 
-| Raspberry Pi | I²C configuration | Expected device |
-|---|---|---|
-| Pi 3, Pi 4, Zero/Zero 2 W and other supported pre-Pi-5 models | Software I²C on GPIO2/3, bus 8, 2 µs delay | `/dev/i2c-8` |
-| Pi 5 | Hardware I²C at 100 kHz | `/dev/i2c-1` |
-
-Certain Broadcom I²C controllers have a [documented clock-stretching issue](https://github.com/raspberrypi/linux/issues/254), also [reported on Raspberry Pi 4](https://github.com/raspberrypi/linux/issues/4884). During FMheadend testing, hardware I²C caused intermittent communication errors on Raspberry Pi 3 and Pi 4. Software I²C is therefore used as a temporary workaround until the issue is investigated further.
-
-The software-I²C delay is a timing parameter, not an exact guaranteed clock rate.
-
-Existing active I²C, SPI or `spidev.bufsiz` settings cause a safe failure. Review
-the reported entries, then rerun with `--overwrite-existing` to replace only the
-relevant settings. On Pi Zero–4, this also replaces existing global `core_freq`,
-`core_freq_min` and `core_freq_fixed` entries with one `core_freq_fixed=1` line.
-Relevant settings in conditional sections require manual review; the utility
-stops without changing files. An unidentified model with an explicit I²C mode
-leaves core clock settings unchanged. Useful overrides are:
-
-```sh
-sudo python3 tools/setup_pi.py --i2c-mode hw --i2c-speed 100000 --overwrite-existing
-sudo python3 tools/setup_pi.py --i2c-mode sw --i2c-bus 8 --i2c-delay-us 2 --overwrite-existing
-```
+Review conflicting boot settings before rerunning with `--overwrite-existing`.
+Conditional settings may require manual configuration.
 
 FMheadend requires an SPI buffer of at least **4100 bytes**; the Linux default of 4096 bytes is insufficient. The setup utility configures 8192 bytes. Use `--keep-spi-bufsiz` only if an adequate buffer size is already configured.
 
@@ -328,19 +313,19 @@ Create `/etc/fmheadend/fmheadendd.env` using exactly one of these alternatives.
 Without authentication (default):
 
 ```ini
-FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --i2c-device /dev/i2c-8 --region 1 --webui-dir /usr/share/fmheadend/webui"
+FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --region 1 --webui-dir /usr/share/fmheadend/webui"
 ```
 
 With authentication, if [section 2.3.8](#238-optional-password-protection) was completed:
 
 ```ini
-FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --i2c-device /dev/i2c-8 --region 1 --webui-dir /usr/share/fmheadend/webui --passwd-file /var/lib/fmheadend/htpasswd"
+FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --region 1 --webui-dir /usr/share/fmheadend/webui --passwd-file /var/lib/fmheadend/htpasswd"
 ```
 
 `--region`: `0` Expert, `1` Europe (default), `2` United States, `3` Japan; see the
 [configuration reference](configuration.md#12-controller-communication) for details.
 
-Make sure `--i2c-device` matches the I²C interface configured in section 2.3.9. By default, the `setup_pi.py` utility configures `/dev/i2c-8` on Pi 3/4 and `/dev/i2c-1` on Pi 5. If you changed the I²C configuration, adjust this path accordingly.
+Use the Controller firmware built for UART.
 
 The `--transport spidev` setting uses real hardware; for a software-only check,
 set `--transport mock` explicitly in `MUXD_ARGS`.
@@ -385,28 +370,19 @@ Open `http://<pi-address>:8080/` to access the WebUI. Create Sources and configu
 The HTTP examples use the default port, `8080`; use the address and port selected
 during installation if they differ.
 
-Verify the I²C device configured during installation, SPI0 and the SPI buffer size:
+Verify UART0, SPI0 and the SPI buffer size:
 
 ```sh
-# Pi 3/4 and supported older models
-ls -l /dev/i2c-8 /dev/spidev0.0
-
-# Pi 5 or explicit hardware I²C mode
-ls -l /dev/i2c-1 /dev/spidev0.0
-
+ls -l /dev/ttyAMA0 /dev/spidev0.0
 cat /sys/module/spidev/parameters/bufsiz
 ```
 
 The final command should print `8192` with the supplied setup utility's defaults.
 
-On Pi 3/4, `/dev/i2c-8` should be owned by `root:i2c` with `0660` permissions.
-The `i2c-tools` package supplies the standard device permission rule; no manual
-`modprobe`, ownership, permission or custom udev setup is required.
-
 If either device is missing, list the available interfaces:
 
 ```sh
-ls -l /dev/i2c-* /dev/spidev*
+ls -l /dev/ttyAMA* /dev/spidev*
 ```
 
 Select interfaces that match the Controller's physical wiring. SPI bus and
@@ -430,12 +406,12 @@ otherwise they print the corresponding `FAILED` result.
 | Python cannot import `gi` / `Gst` | OS GStreamer packages and virtual environment created with `--system-site-packages` |
 | Backend installation fails to build native code | Compiler, Python headers and build dependencies |
 | WebUI does not load | `/usr/share/fmheadend/webui/index.html` and `--webui-dir` |
-| Controller unavailable | I²C address, device, permissions, connection and firmware |
+| Controller unavailable | UART device, permissions, connection and firmware |
 | SPI transfer fails | Device, access rights, SPI configuration and sufficient `spidev` buffer size (up to 4,100 bytes per packet) |
 | Factory Audio Profile cannot run | `fmheadendlimiter`, `fmheadendclipper` and any other plugins required by that profile |
 | Services fail to start | `journalctl` output, environment files, paths and service account |
 
-For protocol diagnostics, see the [Controller protocol](controller-protocol.md). For SWD provisioning or I²C firmware updates, see the [RP2354 firmware update guide](rp2354-firmware-update.md).
+For protocol diagnostics, see the [Controller protocol](controller-protocol.md). For SWD provisioning or UART firmware updates, see the [RP2354 firmware update guide](rp2354-firmware-update.md).
 
 For service options and installed paths, see the [configuration reference](configuration.md).
 For Audio Profile and plugin diagnostics, see [Audio processing](audio.md#6-troubleshooting).

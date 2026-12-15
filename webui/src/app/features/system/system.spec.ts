@@ -82,6 +82,7 @@ describe('System and region plans', () => {
     expect(text).toContain('100 kHz');
     expect(text).toContain('1 - Europe / standard');
     expect(text).toContain('87.5-108.0 MHz');
+    expect(text).toContain('UART errors');
     expect(text).toContain('I2C errors');
     expect(text).toContain('FM frequency plan');
     expect(text).not.toContain('Database schema');

@@ -32,10 +32,14 @@ def inspect_image(data):
     major,minor=version>>16,version&65535
     if struct.unpack_from('<HH',data,marker+48)!=(major,minor):
         raise ValueError('Application and ROM versions differ')
-    return dict(format=1,image_type='rp2350-arm-s-xip',runtime_base=0x10000000,
+    result=dict(format=1,image_type='rp2350-arm-s-xip',runtime_base=0x10000000,
         tbyb=True,size=len(data),sha256=hashlib.sha256(data).hexdigest(),
         build_id=data[marker+16:marker+32].hex(),
         firmware_version=data[marker+32:marker+48].split(b'\0',1)[0].decode('ascii'),rom_version=[major,minor])
+    marker_tag = data[marker+52:marker+60]
+    if marker_tag in (b'FM:UART\0', b'FM:I2C\0\0'):
+        result['transport'] = marker_tag[3:].rstrip(b'\0').decode().lower()
+    return result
 
 
 def load_artifact(path):

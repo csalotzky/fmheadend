@@ -482,7 +482,7 @@ system fields include:
 | `controller_state` | Controller-reported state, or `UNKNOWN` before an observation. |
 | `mux_state`, `mux_transport`, `mux_transport_state` | Mux service and confirmed transport state. Transport is `null` before it has been observed. |
 | `mux_frames_sent`, `mux_late_frames`, `mux_transport_errors` | Mux delivery counters. |
-| `spi_errors`, `i2c_errors` | Transport error counters. |
+| `spi_errors`, `uart_errors`, `i2c_errors` | Transport error counters. |
 | `last_error` | Current aggregate diagnostic text, if any. |
 
 Each Modulator runtime row separates `tx_state` from `hardware_tx_state` and
@@ -637,7 +637,7 @@ rather than immediately repeating a lifecycle command.
 
 ## 8. Related interfaces
 
-The public REST API does not expose the Controller I²C wire protocol or the muxd
+The public REST API does not expose the Controller wire protocol or the muxd
 Unix-socket protocols. See:
 
 - [Architecture](architecture.md) for process and interface boundaries.

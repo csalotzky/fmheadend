@@ -1,13 +1,13 @@
 # RP2354 firmware installation and update
 
-FMheadend uses the RP2354 boot ROM's A/B firmware mechanism with try-before-you-buy (TBYB). This guide covers initial installation over **SWD** and subsequent updates over **I²C** for the 2 MiB `rp2354-qn8x-v1` Controller.
+FMheadend uses the RP2354 boot ROM's A/B firmware mechanism with try-before-you-buy (TBYB). This guide covers initial installation over **SWD** and subsequent updates over **UART** for the 2 MiB `rp2354-qn8x-v1` Controller.
 
 | Method | Purpose | Requirement |
 |---|---|---|
 | SWD provisioning | Install the partition table and first firmware image | Debug Probe; **erases the entire flash** |
-| I²C update (OTA) | Upload and activate a new image in the inactive slot | Working, previously provisioned A/B firmware |
+| Firmware update (OTA) | Upload and activate a new image in the inactive slot | Working, previously provisioned A/B firmware |
 
-See the [Controller protocol](controller-protocol.md#6-rp2354-firmware-update-extension) for FLASH_UPDATE message formats and the [Controller repository README](https://github.com/csalotzky/fmheadend-controller/blob/master/README.md) for standalone build and debug instructions. SWD tools live in that repository; the I²C OTA updater is installed with the [FMheadend host package](https://github.com/csalotzky/fmheadend).
+See the [Controller protocol](controller-protocol.md#6-rp2354-firmware-update-extension) for FLASH_UPDATE message formats and the [Controller repository README](https://github.com/csalotzky/fmheadend-controller/blob/master/README.md) for standalone build and debug instructions. SWD tools live in that repository; the OTA updater is installed with the [FMheadend host package](https://github.com/csalotzky/fmheadend).
 
 ## 1. Essential precautions
 
@@ -64,7 +64,7 @@ Obtain the matching OTA `.bin` and `.bin.json` from the [Controller releases](ht
 
 ROM image versions are distinct from the application version; the current builds do not increase them for every OTA release. Each TX variant has a separate build identity.
 
-**Keep each `.bin` with its matching `.bin.json`.** The validator checks SHA-256, embedded identity, image structure, size and ROM metadata. OTA accepts TBYB images, not factory images. The manifest does **not** separately identify TX count, packet size or hardware target, and the uploader does not check those properties against the board. Correct variant selection is therefore essential.
+**Keep each `.bin` with its matching `.bin.json`.** The updater checks the transport against the image. The validator checks SHA-256, embedded identity, image structure, size and ROM metadata. OTA accepts TBYB images, not factory images. The manifest does **not** separately identify TX count, packet size or hardware target, and the uploader does not check those properties against the board. Correct variant selection is therefore essential.
 
 The supported image format is the build-generated, unsigned ARM Secure XIP image with a two-block `IMAGE_DEF` loop. Other image layouts, signed images and OTP anti-rollback are not supported by this workflow.
 
@@ -124,7 +124,7 @@ Logs and readback are saved as `build/provision-openocd.log` and `build/provisio
 
 If readback succeeds but reset is not acknowledged, **do not erase again just for that error**. Release BOOTSEL, reset manually and inspect Controller status. Failed readback means provisioning did not succeed. Debug configurations attach without loading; use the ELF matching the running image for symbols, not a flat flashing procedure.
 
-## 4. Firmware update — I²C
+## 4. Firmware update — UART
 
 The Linux updater is **`fmheadend-controller-update`**, installed with the `fmheadendd` Python package. It includes the Controller client and OTA artifact validation. It works from any directory with a downloaded image/manifest pair; neither source repository is required at runtime. The host checkout's `tools/rp2354_flash.py` is an alternative launcher for the same installed updater.
 
@@ -142,24 +142,24 @@ Installing the daemon package from source on Linux also builds a native library,
 
 Before updating:
 
-- **Stop the FMheadend backend and all other Controller clients.** The uploader does not stop them. Ensure exclusive access to the selected I²C device.
+- **Stop the FMheadend backend and all other Controller clients.** The uploader does not stop them. Ensure exclusive access to the Controller port.
 - Confirm that the existing bought firmware boots and the A/B layout is valid. OTA cannot install or repair a missing partition table.
 - Choose the correct `.bin` and adjacent `.bin.json`, with device access permissions and a writable log location.
-- Use the Controller's actual I²C device and address. The examples below use `/dev/i2c-1` and `0x62`.
+- Match the image transport and TX count to the installed firmware.
 
 ### 4.2 Commands
 
 From the directory containing the downloaded image and its manifest, with **TX8 as an example**:
 
 ```sh
-# Validate the image and manifest locally; no I2C access.
+# Validate the image and manifest locally; no device access.
 fmheadend-controller-update --dry-run fmheadend_rp2354_tx8.bin
 
 # Read update status; accesses the Controller without starting an update.
-fmheadend-controller-update --device /dev/i2c-1 --address 0x62 --status
+fmheadend-controller-update --status
 
 # Upload and activate; no interactive confirmation.
-fmheadend-controller-update --device /dev/i2c-1 --address 0x62 fmheadend_rp2354_tx8.bin
+fmheadend-controller-update fmheadend_rp2354_tx8.bin
 ```
 
 Use the matching TX variant for other boards. `--log PATH` changes the default `rp2354-upload.log`. `--dry-run` also creates a log; `--status` and `--dry-run` cannot be combined.
@@ -172,16 +172,16 @@ Use the matching TX variant for other boards. `--log PATH` changes the default `
 | 2 — BEGIN | Enter maintenance, **disable RF and stop audio/DMA**, then start a fresh upload at offset zero in the inactive slot. |
 | 3 — WRITE | Send up to 250 bytes per request. Firmware programs 256-byte pages and verifies flash readback; accepted bytes may temporarily remain in RAM. |
 | 4 — VERIFY | Check full flash SHA-256 and image structure; record the verified image identity. |
-| 5 — ACTIVATE | Request ROM trial boot of the uploaded slot after its response has been consumed. |
+| 5 — ACTIVATE | Request ROM trial boot of the uploaded slot with an explicit ACK. |
 | 6 | Verify trial slot, build/ROM identity, TBYB state, startup-ready flag and RF OFF. |
-| 7 — CONFIRM | Perform ROM explicit buy and finalization; reboot after the complete response. |
+| 7 — CONFIRM | Perform ROM explicit buy and finalization; send ACK to reboot. |
 | 8 | Confirm expected slot, build/ROM and application versions, CONFIRMED state, no pending TBYB/maintenance/error and RF OFF. |
 
 A successful update leaves **RF OFF**; restart normal host operation deliberately. The startup-ready flag does not prove RF output, audio quality or RDS reception. OTA does not modify the host SQLite database.
 
 ### 4.4 Communication failures
 
-The uploader checks response CRCs and reconciles uncertain results with STATUS. A valid FLASH_UPDATE BUSY response is **polled, not retransmitted**.
+The uploader checks response CRCs and reconciles uncertain results with STATUS. On I²C, the uploader polls a pending FLASH_UPDATE response without repeating the request.
 
 | Operation | Recovery rule |
 |---|---|
@@ -189,7 +189,7 @@ The uploader checks response CRCs and reconciles uncertain results with STATUS. 
 | WRITE | Compare accepted/committed offsets; resend only bytes not accepted. |
 | VERIFY / ACTIVATE / CONFIRM | Reconcile state and image identity; a missing response is never proof of success. |
 
-Progress and reconciliation counts appear on the console; detailed errors are logged. Expected reboot-window ENXIO events, when confirmed by successful boot observation, are reported separately as `Reboot NACKs`. Other I²C failures remain errors.
+Progress and reconciliation counts appear on the console; detailed errors are logged. Expected reboot-window ENXIO events, when confirmed by successful boot observation, are reported separately as `Reboot NACKs`. Other transport failures remain errors.
 
 ## 5. A/B boot, confirmation and rollback
 
@@ -219,7 +219,7 @@ These boot-selection rules are derived from the ROM implementation, **not** a ha
 | Lost ACTIVATE/CONFIRM response | Let the uploader reconcile slot, build and state. Never force a buy or raw boot write. |
 | Trial fails or remains unconfirmed | Allow ROM rollback/normal boot; do not write while TBYB is pending. |
 | Buy succeeds but finalization/ACK is interrupted | Uploader checks existing journal and image state before starting new work. |
-| Invalid layout/image, ROM failure or persistent I²C loss | Preserve logs and stop. Use a suitable SWD recovery workflow if normal recovery is unavailable. Do not erase the active slot manually. |
+| Invalid layout/image, ROM failure or persistent link loss | Preserve logs and stop. Use a suitable SWD recovery workflow if normal recovery is unavailable. Do not erase the active slot manually. |
 | SWD readback passed but reset was unconfirmed | Release BOOTSEL, reset manually and inspect status before considering another erase. |
 
 There are **no OTA session IDs, resume or ABORT commands**. Do not interrupt active flash writes as a normal cancellation method. The two-sector CRC-sealed journal records update state, not a resumable byte-by-byte upload or host configuration.

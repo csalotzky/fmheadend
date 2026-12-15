@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fresh, bounded-retry V1 I2C OTA upload; no daemon or bus configuration changes."""
+"""Fresh, bounded-retry V1 OTA upload; no daemon or bus configuration changes."""
 import argparse
 import errno
 import logging
@@ -79,6 +79,22 @@ class Uploader:
                 (verified and s['build'].hex() != meta['build_id'])):
             raise UpdateError('Image/target mismatch; stopping')
 
+    def acknowledge(self, reply, operation, meta, target, deadline):
+        self.identity(reply, meta, target, True)
+        self.reboot_window(deadline)
+        if not reply.get('explicit_ack'):
+            return  # Legacy firmware reboots when its I2C response is read.
+        payload = bytes([F.ACK, operation]) + bytes.fromhex(meta['build_id'])
+        try:
+            result = self.client.flash_update(payload)
+            self.identity(result, meta, target, True)
+            if result['state'] != reply['state'] or result['error']:
+                raise UpdateError('Unexpected reboot ACK response')
+        finally:
+            # Even a lost reply can precede a reboot. Keep the port locked.
+            self.client.info = None
+            self.sleep(3)
+
     def finalized(self, meta, target, deadline):
         """Reconcile lost CONFIRM ACK; normal firmware must return after buy."""
         sends = 0
@@ -102,7 +118,7 @@ class Uploader:
                     sends += 1
                     ack = self.client.flash_update(bytes([F.CONFIRM]))
                     if ack['state'] == 4 and ack['tbyb'] == 0 and ack['maintenance'] and not ack['error']:
-                        self.reboot_window(deadline)
+                        self.acknowledge(ack, F.CONFIRM, meta, target, deadline)
             except TRANSIENT as exc:
                 self.uncertain('CONFIRM/normal boot', exc)
             self.sleep(0.05)
@@ -196,7 +212,7 @@ class Uploader:
         else:
             raise UpdateError('VERIFY retry limit reached')
         # Reissue ACTIVATE only after observing the original slot with the same
-        # verified image. A complete ACK, including final STOP, gates reboot.
+        # verified image. Reconcile the observed slot before retrying.
         deadline, sends = self.clock()+12, 0
         while self.clock() < deadline:
             try:
@@ -220,7 +236,7 @@ class Uploader:
                     sends += 1
                     ack = self.client.flash_update(bytes([F.ACTIVATE]))
                     if ack['state'] == 3 and not ack['error']:
-                        self.reboot_window(deadline)
+                        self.acknowledge(ack, F.ACTIVATE, meta, target, deadline)
             except TRANSIENT as exc:
                 self.uncertain('ACTIVATE/trial boot', exc)
             self.sleep(0.05)
@@ -232,24 +248,32 @@ class Uploader:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path, nargs='?')
-    parser.add_argument('--device', default='/dev/i2c-1')
+    parser.add_argument('--controller-transport', choices=('uart', 'i2c'), help='Controller link (default: uart)')
+    parser.add_argument('--device')
     parser.add_argument('--address', type=lambda s: int(s, 0), default=0x62)
-    parser.add_argument('--dry-run', action='store_true', help='Validate locally; no I2C access')
+    parser.add_argument('--dry-run', action='store_true', help='Validate locally; no device access')
     parser.add_argument('--status', action='store_true')
     parser.add_argument('--log', type=Path, default=Path('rp2354-upload.log'))
     args = parser.parse_args(argv)
     logging.basicConfig(filename=args.log, level=logging.WARNING,
                         format='%(asctime)s %(name)s %(message)s')
     if args.status and args.dry_run:
-        parser.error('--status requires I2C access')
+        parser.error('--status requires device access')
     if not args.status:
         if args.image is None:
             parser.error('Image required')
         data, meta = load_artifact(args.image)
         if args.dry_run:
-            print(f"Validated {len(data)} bytes; ROM {meta['rom_version']}; no I2C access")
+            print(f"Validated {len(data)} bytes; ROM {meta['rom_version']}; no device access")
             return
-    client = Rp2354Client(args.device, args.address, timeout_ms=1000)
+    transport = args.controller_transport or ('i2c' if (args.device or '').startswith('/dev/i2c-') else 'uart')
+    if not args.status and meta.get('transport', 'i2c') != transport:
+        raise UpdateError('Firmware transport mismatch')
+    if transport == 'uart':
+        from .uart_client import UartClient
+        client = UartClient(args.device or '/dev/ttyAMA0')
+    else:
+        client = Rp2354Client(args.device or '/dev/i2c-1', args.address, timeout_ms=1000)
     uploader = Uploader(client)
     try:
         client.reserve_bus()
@@ -258,7 +282,10 @@ def main(argv=None):
         else:
             uploader.run(data, meta)
     finally:
-        print(f'I2C errors: {uploader.i2c_errors}')
+        if transport == 'uart':
+            print(f'UART errors: {client.uart_errors}')
+        else:
+            print(f'I2C errors: {uploader.i2c_errors}')
         print(f'Reboot NACKs: {uploader.reboot_nacks}; diagnostics: {args.log}')
         client.close()
 

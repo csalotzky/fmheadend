@@ -1,10 +1,10 @@
 # Controller protocol
 
-FMheadend Controller protocol, version **1**. The host communicates with the Controller over I²C; PCM audio uses a separate SPI interface.
+FMheadend Controller protocol, version **1**. The host communicates with the Controller over UART by default. PCM audio uses a separate SPI interface.
 
 ## 1. Interface and addressing
 
-The host is the I²C master; the Controller is the slave (default 7-bit address **`0x62`**). Only one request may be outstanding at a time.
+Only one request may be outstanding at a time.
 
 | Target | Address | Description |
 |---|---|---|
@@ -40,6 +40,12 @@ The CRC covers the header and payload, excluding its own two bytes: **CRC-16/CCI
 
 ### 2.1 Transaction sequence
 
+On UART (115200 8N1), send one complete request. Read the two-byte response
+header followed by `length + 2` bytes. Validate CRC before interpreting the
+reply. A 20 ms inter-byte gap discards a partial request.
+
+I²C uses the same frames at 7-bit address `0x62`:
+
 | Step | I²C operation |
 |---:|---|
 | 1 | Write the entire request, then **STOP** |
@@ -62,7 +68,7 @@ The second read is required even when `length = 0`. The Controller preserves the
 
 ## 3. Command list
 
-Payload sizes exclude the I²C header and CRC. All successful response sizes are exact.
+Payload sizes exclude the frame header and CRC. All successful response sizes are exact.
 
 | ID | Command | Target | Request (bytes) | OK response (bytes) |
 |---|---|---|---:|---:|
@@ -248,8 +254,7 @@ at `0xFFFFFFFF`, and persist until firmware reinitialization/reset; reads never 
 
 Values are sampled atomically per counter from the audio core, not as one locked
 snapshot: an error during sampling can temporarily make the aggregate differ from
-the category sum. Poll for diagnosis as needed, using the normal **2 ms** request
-STOP-to-read wait and BUSY handling. The command uses foreground execution without
+the category sum. Poll for diagnosis as needed, using the **2 ms** STOP-to-read wait on I²C. The command uses foreground execution without
 QN register reads; premature reads follow the ordinary cancellation rules below.
 During firmware-update maintenance it returns BUSY.
 
@@ -267,7 +272,7 @@ All error responses have an empty payload.
 | 5 | QN_ERROR | TX device access/control failure |
 | 6 | INTERNAL_ERROR | Internal failure or uncertain execution |
 
-**Host waits after request STOP, before reading the response:**
+**I²C host waits after request STOP, before reading the response:**
 
 | Commands | Wait |
 |---|---:|
@@ -277,13 +282,13 @@ All error responses have an empty payload.
 | GET_STATUS | 850 ms |
 | SET_TX_CONFIG | 1000 ms |
 
-Malformed requests are rejected before dispatch. If the response is read before an ordinary command starts executing, the Controller returns `BUSY` and cancels that attempt. If it is read during execution, it returns `INTERNAL_ERROR`; the hardware operation may still have taken effect. A new request also cancels **unstarted** work, not work already in progress.
+Malformed requests are rejected before dispatch. On I²C, if the response is read before an ordinary command starts executing, the Controller returns `BUSY` and cancels that attempt. If it is read during execution, it returns `INTERNAL_ERROR`; the hardware operation may still have taken effect. A new request also cancels **unstarted** work, not work already in progress.
 
-For ordinary commands, the reference host retries a CRC-valid `BUSY` **once**, resending the request after 10 ms and waiting again. Other uncertain mutations must not be replayed blindly. `FLASH_UPDATE` handles `BUSY` differently.
+For ordinary I²C commands, the reference host retries a CRC-valid `BUSY` **once**, resending the request after 10 ms and waiting again. Other uncertain mutations must not be replayed blindly. `FLASH_UPDATE` handles `BUSY` differently.
 
 ## 6. RP2354 firmware update extension
 
-`FLASH_UPDATE` (`0xF0`, global target) uses the same I²C framing. Its first payload byte is the subcommand. The extension uses OTA payload format **2**.
+`FLASH_UPDATE` (`0xF0`, global target) uses the same V1 framing. Its first payload byte is the subcommand. The extension uses OTA payload format **2**.
 
 | Subcommand | Byte | Request payload | OK response |
 |---|---:|---:|---:|
@@ -293,6 +298,7 @@ For ordinary commands, the reference host retries a CRC-valid `BUSY` **once**, r
 | VERIFY | `4` | 1 byte | 112-byte status |
 | ACTIVATE | `5` | 1 byte | 112-byte status |
 | CONFIRM | `6` | 1 byte | 112-byte status |
+| ACK | `7` | 18 bytes | 112-byte status |
 
 **BEGIN payload:**
 
@@ -344,7 +350,7 @@ WRITE accepts contiguous data. A fully duplicated accepted range is acknowledged
 | 104 | `u32` | `slot_capacity` | `0xF0000` |
 | 108 | `u16` | `max_write_data` | `250` |
 | 110 | `u8` | `inactive_slot` | `0` A, `1` B, `255` unavailable |
-| 111 | `u8` | Reserved | `0` |
+| 111 | `u8` | Explicit reboot ACK | `1` supported, `0` legacy |
 
 | Update error | Meaning |
 |---:|---|
@@ -362,13 +368,13 @@ WRITE accepts contiguous data. A fully duplicated accepted range is acknowledged
 
 A failed update operation returns an empty outer error response; `STATUS` reports the retained update error. Flash, ROM and quiescence failures use `INTERNAL_ERROR`; other update-state failures use `INVALID_ARGUMENT`.
 
-**OTA completion:** A CRC-valid `BUSY` means the result is pending. **Read again without resending the request.** The reference host waits 2 ms before the first read, then polls with a 10 ms backoff (and 2 ms pre-read wait), up to a three-second deadline. A timeout or invalid CRC requires `STATUS` reconciliation.
+**I²C OTA completion:** A CRC-valid `BUSY` means the result is pending. **Read again without resending the request.** The reference host waits 2 ms before the first read, then polls with a 10 ms backoff (and 2 ms pre-read wait), up to a three-second deadline. A timeout or invalid CRC requires `STATUS` reconciliation.
 
-BEGIN enters maintenance, disables RF and stops audio before flash writes. ACTIVATE and CONFIRM reboot only after their full successful response has been read and the final STOP received. For provisioning, activation, rollback and recovery, see [RP2354 firmware updates](rp2354-firmware-update.md).
+BEGIN enters maintenance, disables RF and stops audio before flash writes. After validating ACTIVATE or CONFIRM, send ACK (`7`, acknowledged subcommand, 16-byte verified build ID). A matching ACK schedules reboot after 500 ms. Check STATUS after each reboot. For provisioning, activation, rollback and recovery, see [RP2354 firmware updates](rp2354-firmware-update.md).
 
 ## 7. SPI audio transport
 
-SPI audio is separate from the I²C command protocol. Each SPI mode-0 transaction carries one packet:
+SPI audio is separate from the command protocol. Each SPI mode-0 transaction carries one packet:
 
 | Offset | Type | Field |
 |---:|---|---|

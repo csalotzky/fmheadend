@@ -51,7 +51,7 @@ def configure(paths, **changes):
 )
 def test_pre_pi5_defaults_to_software_i2c_bus_8(tmp_path, capsys, model):
     paths = files(tmp_path)
-    assert main([], *paths, model_file(tmp_path, model)) == 0
+    assert main(["--controller-transport", "i2c"], *paths, model_file(tmp_path, model)) == 0
     config = paths[0].read_text(encoding="utf-8")
     assert "dtparam=i2c_arm=off" in config
     assert (
@@ -67,7 +67,7 @@ def test_pre_pi5_defaults_to_software_i2c_bus_8(tmp_path, capsys, model):
 def test_pi5_defaults_to_hardware_i2c_at_100khz(tmp_path, capsys):
     paths = files(tmp_path, "# Raspberry Pi boot settings\n")
     result = main(
-        [], *paths, model_file(tmp_path, "Raspberry Pi 5 Model B Rev 1.0")
+        ["--controller-transport", "i2c"], *paths, model_file(tmp_path, "Raspberry Pi 5 Model B Rev 1.0")
     )
     assert result == 0
     assert paths[0].read_text(encoding="utf-8") == (
@@ -370,7 +370,7 @@ def test_missing_module_load_configuration_is_created(tmp_path, i2c_mode):
 def test_main_reports_created_module_load_configuration(tmp_path, capsys):
     paths = files(tmp_path, module_load=None)
     model = model_file(tmp_path, "Raspberry Pi 4 Model B Rev 1.5")
-    assert main([], *paths, model) == 0
+    assert main(["--controller-transport", "i2c"], *paths, model) == 0
     assert f"Created {paths[2]}" in capsys.readouterr().out
 
 
@@ -499,3 +499,30 @@ def test_missing_boot_configuration_layout_is_rejected(tmp_path):
     cmdline = config.with_name("cmdline.txt")
     with pytest.raises(SetupError, match="regular file"):
         configure_files(SetupOptions(), config, cmdline)
+
+
+@pytest.mark.parametrize("model,overlay", [("4", "miniuart-bt"), ("5", "uart0-pi5")])
+def test_uart_default_preserves_i2c_and_uses_header(tmp_path, model, overlay):
+    paths = files(tmp_path, "dtparam=i2c_arm=on\n", module_load=None,
+                  cmdline="console=ttyAMA0,115200 console=tty1 root=test\n")
+    board = model_file(tmp_path, f"Raspberry Pi {model} Model B")
+    assert main([], *paths, board) == 0
+    config = paths[0].read_text()
+    assert f"dtoverlay={overlay}" in config and "enable_uart=1" in config
+    assert "dtparam=i2c_arm=on" in config and "i2c-gpio" not in config
+    assert not paths[2].exists()
+    assert paths[1].read_text().strip() == "console=tty1 root=test spidev.bufsiz=8192"
+    assert main(["--overwrite-existing"], *paths, board) == 0
+    assert paths[0].read_text() == config
+
+
+@pytest.mark.parametrize("old_overlay", ["disable-bt", "pi3-disable-bt", "pi3-miniuart-bt"])
+def test_uart_setup_replaces_previous_bluetooth_overlay(tmp_path, old_overlay):
+    original = f"enable_uart=1\ndtoverlay={old_overlay}\ndtparam=spi=on\n"
+    paths = files(tmp_path, original, module_load=None)
+    board = model_file(tmp_path, "Raspberry Pi 4 Model B")
+    assert main(["--overwrite-existing"], *paths, board) == 0
+    config = paths[0].read_text()
+    assert old_overlay not in config
+    assert config.count("dtoverlay=miniuart-bt") == 1
+    assert "core_freq_fixed=1" in config

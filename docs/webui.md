@@ -203,7 +203,7 @@ The **System** page presents diagnostic data in four areas:
 | Multiplexer | State, observed transport, transport state and frames sent. |
 | FM frequency plan | Active region, FM band and frequency step. |
 
-**Diagnostics** lists I2C, SPI and Controller audio-link errors, the last
+**Diagnostics** lists UART, I2C, SPI and Controller audio-link errors, the last
 Controller error and per-TX counters. **Recent backend logs** shows the newest 100
 in-process entries since backend startup; use **Refresh logs** to reload them.
 Unavailable or retained values must be read together with current component and

@@ -126,6 +126,7 @@ class SystemStatus(Model):
     mux_mocked: bool | None = None
     spi_errors: int = 0
     i2c_errors: int = 0
+    uart_errors: int = 0
     controller_uptime_ms: int | None = None
     controller_spi_audio_link_error_count: int | None = None
     controller_last_error_code: str | None = None

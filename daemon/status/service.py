@@ -120,6 +120,7 @@ class StatusService:
             rp_status = self.recovery.observe() if self.recovery else self.rp.get_status()
             self.system.controller_state = rp_status["state"]
             self.system.i2c_errors = rp_status["i2c_errors"]
+            self.system.uart_errors = getattr(self.rp, 'uart_errors', 0)
             if self.recovery:
                 info = self.recovery.verified_info
             else:
@@ -162,6 +163,7 @@ class StatusService:
             self.system.controller_communication_state = communication_state(exc)
             self.system.controller_observation_stale = True
             self.system.i2c_errors = self.rp.i2c_errors
+            self.system.uart_errors = getattr(self.rp, 'uart_errors', 0)
             if self._observed_at is None:
                 self.system.controller_state = 'UNKNOWN'
             errors.append(str(exc))

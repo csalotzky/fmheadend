@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure Raspberry Pi OS I2C and SPI interfaces for FMheadend."""
+"""Configure Raspberry Pi OS controller and SPI interfaces for FMheadend."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ class SetupOptions:
     keep_spi_bufsiz: bool = False
     overwrite_existing: bool = False
     fix_core_clock: bool = False
+    uart_overlay: str | None = None
 
 
 @dataclass(frozen=True)
@@ -93,8 +94,9 @@ def _bounded_int(name: str, minimum: int, maximum: int):
 
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Configure Raspberry Pi OS I2C and SPI for FMheadend"
+        description="Configure Raspberry Pi OS controller and SPI for FMheadend"
     )
+    parser.add_argument("--controller-transport", choices=("uart", "i2c"), help="Default: uart")
     parser.add_argument(
         "--i2c-mode",
         choices=("hw", "sw"),
@@ -182,12 +184,18 @@ def _options_from_namespace(
     explicit_speed = hasattr(namespace, "i2c_speed")
     explicit_delay = hasattr(namespace, "i2c_delay_us")
     explicit_bus = hasattr(namespace, "i2c_bus")
+    legacy = explicit_mode or explicit_speed or explicit_delay or explicit_bus
+    transport = namespace.controller_transport or ("i2c" if legacy else "uart")
+    if transport == "uart" and legacy:
+        raise SetupError("I2C options require --controller-transport i2c")
+    overlay = "uart0-pi5" if model_mode == "hw" else "miniuart-bt"
     if mode == "hw" and (explicit_delay or explicit_bus):
         raise SetupError("--i2c-delay-us and --i2c-bus are valid only in software I2C mode")
     if mode == "sw" and explicit_speed:
         raise SetupError("--i2c-speed is valid only in hardware I2C mode")
     return SetupOptions(
         i2c_mode=mode,
+        uart_overlay=overlay if transport == "uart" else None,
         i2c_speed=getattr(namespace, "i2c_speed", DEFAULT_I2C_SPEED),
         i2c_delay_us=getattr(namespace, "i2c_delay_us", DEFAULT_I2C_DELAY_US),
         i2c_bus=getattr(namespace, "i2c_bus", DEFAULT_I2C_BUS),
@@ -299,6 +307,14 @@ def _managed_i2c_gpio(parameters: tuple[tuple[str, str], ...]) -> bool:
     return values.get("i2c_gpio_sda") == "2" and values.get("i2c_gpio_scl") == "3"
 
 
+def _managed_uart_setting(setting: str, options: SetupOptions) -> bool:
+    managed = {options.uart_overlay, "disable-bt", "disable-bt-pi5", "pi3-disable-bt"}
+    if options.uart_overlay == "miniuart-bt":
+        managed.add("pi3-miniuart-bt")
+    key, _, value = setting.partition("=")
+    return key == "enable_uart" or (key == "dtoverlay" and value in managed)
+
+
 def _config_entries(lines: list[str], options: SetupOptions) -> list[ConfigEntry]:
     entries: list[ConfigEntry] = []
     section = "global"
@@ -322,6 +338,17 @@ def _config_entries(lines: list[str], options: SetupOptions) -> list[ConfigEntry
             )
         if inactive:
             continue
+        if options.uart_overlay:
+            setting = code.strip().lower().replace(" ", "")
+            if _managed_uart_setting(setting, options):
+                if not active:
+                    raise SetupError(f"Conditional UART setting at line {index+1} requires manual review")
+                key, value = setting.split("=", 1)
+                entries.append(ConfigEntry(index, "uart", key, value))
+            elif setting.startswith(("dtoverlay=miniuart-bt", "dtoverlay=pi3-miniuart-bt",
+                                     "dtoverlay=disable-bt", "dtoverlay=pi3-disable-bt",
+                                     "dtoverlay=uart0", "dtparam=uart0=")):
+                raise SetupError(f"Conflicting UART routing at line {index+1} requires manual review")
         clock = re.match(r"^\s*(core_freq(?:_min|_fixed)?)\s*=\s*(.*?)\s*$", code, re.IGNORECASE)
         if clock and options.fix_core_clock:
             if not active:
@@ -336,13 +363,13 @@ def _config_entries(lines: list[str], options: SetupOptions) -> list[ConfigEntry
             for token in dtparam[1]:
                 key, separator, value = token.strip().partition("=")
                 key = key.lower()
-                if _relevant_dtparam(key):
+                if key == "spi" or (not options.uart_overlay and _relevant_dtparam(key)):
                     relevant_tokens.append((key, value.strip().lower() if separator else None))
         overlay = _overlay_parts(line)
         overlay_name = overlay[1][0].lower() if overlay and overlay[1] else ""
         relevant_overlay = False
         overlay_parameters: tuple[tuple[str, str], ...] = ()
-        if overlay_name == "i2c-gpio":
+        if not options.uart_overlay and overlay_name == "i2c-gpio":
             overlay_parameters = _i2c_gpio_parameters(overlay, index + 1)
             parameter_values = dict(overlay_parameters)
             sda = parameter_values.get("i2c_gpio_sda")
@@ -408,6 +435,9 @@ def _config_matches(entries: list[ConfigEntry], options: SetupOptions) -> bool:
             values.setdefault(entry.key, []).append(entry.value)
     if any(len(items) != 1 for items in values.values()):
         return False
+    if options.uart_overlay:
+        return (values.get("enable_uart") == ["1"] and values.get("dtoverlay") == [options.uart_overlay]
+                and _boolean(values.get("spi", ["off"])[0]) is True)
     if set(values) - {"i2c_arm", "i2c_arm_baudrate", "spi"}:
         return False
     if len(values.get("spi", [])) != 1 or _boolean(values["spi"][0]) is not True:
@@ -452,6 +482,12 @@ def _remove_relevant_config(lines: list[str], options: SetupOptions) -> list[str
             result.append(line)
             continue
         code, comment = _code_and_comment(line)
+        setting = code.strip().lower().replace(" ", "")
+        if options.uart_overlay and _managed_uart_setting(setting, options):
+            preserved = _comment_only(line, comment)
+            if preserved is not None:
+                result.append(preserved)
+            continue
         if options.fix_core_clock and code.strip().partition("=")[0].strip().lower() in CORE_CLOCK_KEYS:
             preserved = _comment_only(line, comment)
             if preserved is not None:
@@ -463,7 +499,7 @@ def _remove_relevant_config(lines: list[str], options: SetupOptions) -> list[str
             kept = []
             for token in tokens:
                 key = token.strip().partition("=")[0].lower()
-                if not _relevant_dtparam(key):
+                if key != "spi" and (options.uart_overlay or not _relevant_dtparam(key)):
                     kept.append(token)
             if len(kept) != len(tokens):
                 if kept:
@@ -474,7 +510,7 @@ def _remove_relevant_config(lines: list[str], options: SetupOptions) -> list[str
                         result.append(preserved)
                 continue
         overlay = _overlay_parts(line)
-        if overlay and overlay[1] and overlay[1][0].lower() == "i2c-gpio" and (
+        if not options.uart_overlay and overlay and overlay[1] and overlay[1][0].lower() == "i2c-gpio" and (
             _managed_i2c_gpio(_i2c_gpio_parameters(overlay, index + 1))
         ):
             preserved = _comment_only(line, overlay[2])
@@ -500,7 +536,9 @@ def _append_config(lines: list[str], options: SetupOptions) -> list[str]:
         result.append("")
     if _last_section(result) not in {"global", "all"}:
         result.extend(["[all]", ""])
-    if options.i2c_mode == "hw":
+    if options.uart_overlay:
+        result.extend(["enable_uart=1", f"dtoverlay={options.uart_overlay}"])
+    elif options.i2c_mode == "hw":
         result.extend(
             [
                 "dtparam=i2c_arm=on",
@@ -543,9 +581,12 @@ def _plan_config(file: FileText, options: SetupOptions) -> str:
 
 
 def _plan_cmdline(file: FileText, options: SetupOptions) -> str:
-    if options.keep_spi_bufsiz:
-        return file.text
     tokens = file.lines[0].split()
+    if options.uart_overlay:
+        ports = {"ttyAMA0"} if options.uart_overlay == "uart0-pi5" else {"serial0", "ttyAMA0", "ttyS0"}
+        tokens = [t for t in tokens if not (t.startswith("console=") and t[8:].split(",")[0] in ports)]
+    if options.keep_spi_bufsiz:
+        return file.render([" ".join(tokens)]) if options.uart_overlay else file.text
     relevant = [
         index
         for index, token in enumerate(tokens)
@@ -559,7 +600,7 @@ def _plan_cmdline(file: FileText, options: SetupOptions) -> str:
             "--overwrite-existing to replace it"
         )
     if len(relevant) == 1 and tokens[relevant[0]].lower() == desired:
-        return file.text
+        return file.render([" ".join(tokens)]) if options.uart_overlay else file.text
     tokens = [token for index, token in enumerate(tokens) if index not in relevant]
     tokens.append(desired)
     return file.render([" ".join(tokens)])
@@ -629,12 +670,13 @@ def configure_files(
     _validate_options(options)
     config = _read_text(Path(config_path))
     cmdline = _read_text(Path(cmdline_path), one_line=True)
-    modules_load = _read_modules_load(Path(modules_load_path))
     planned = {
         config.path: (config, _plan_config(config, options)),
         cmdline.path: (cmdline, _plan_cmdline(cmdline, options)),
-        modules_load.path: (modules_load, _plan_modules_load(modules_load, options)),
     }
+    if not options.uart_overlay:
+        modules_load = _read_modules_load(Path(modules_load_path))
+        planned[modules_load.path] = (modules_load, _plan_modules_load(modules_load, options))
     changes = [path for path, (source, text) in planned.items() if text != source.text]
     backups: dict[Path, Path | None] = {}
     for path in changes:
@@ -664,6 +706,8 @@ def configure_files(
             ) from exc
         raise
     device = "/dev/i2c-1" if options.i2c_mode == "hw" else f"/dev/i2c-{options.i2c_bus}"
+    if options.uart_overlay:
+        device = "/dev/ttyAMA0"
     return SetupResult(tuple(changes), tuple(backups[path] for path in changes), device)
 
 
@@ -689,7 +733,9 @@ def main(
                 print(f"Updated {path} (backup: {backup})")
     else:
         print("Configuration already matches the requested settings; no files changed")
-    if options.i2c_mode == "hw":
+    if options.uart_overlay:
+        print(f"UART0 GPIO14/15, 115200 8N1 ({options.uart_overlay})")
+    elif options.i2c_mode == "hw":
         print(f"I2C configuration: hardware GPIO2/3 at {options.i2c_speed} Hz")
     else:
         print(
@@ -707,7 +753,8 @@ def main(
         if options.keep_spi_bufsiz
         else f"spidev.bufsiz: {SPI_BUFSIZ}"
     )
-    print(f"I2C device: {result.i2c_device}")
+    label = "UART" if options.uart_overlay else "I2C"
+    print(f"{label} device: {result.i2c_device}")
     print(f"Reboot required: {'yes' if result.reboot_required else 'no'}")
     return 0
 

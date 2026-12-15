@@ -23,7 +23,7 @@ flowchart TB
     API --> RT
     EP --> SCH[RDS encoder and scheduler]
     RT --> SCH
-    SCH -->|RDS groups over I2C| FIFO[Controller FIFO per physical TX]
+    SCH -->|RDS groups over UART| FIFO[Controller FIFO per physical TX]
     FIFO --> TX[FM transmitters]
 ```
 

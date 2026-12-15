@@ -175,7 +175,7 @@ source status, and journal before changing RF settings or restarting services.
 
 | Event | Observable result | Operator response |
 |---|---|---|
-| Controller communication lost | Dashboard becomes degraded and Controller observation becomes unavailable or stale. Saved configuration and last verified capability information are retained. | Check Controller power, I2C connection, configured adapter/address, then inspect `fmheadendd` logs. Do not infer RF state from saved enablement. |
+| Controller communication lost | Dashboard becomes degraded and Controller observation becomes unavailable or stale. Saved configuration and last verified capability information are retained. | Check Controller power, UART connection, configured serial port, then inspect `fmheadendd` logs. Do not infer RF state from saved enablement. |
 | Controller communication returns | The backend re-establishes Controller information and resumes its bounded recovery work. | Wait for fresh status and verify the reported state of each required TX. |
 | Capability negotiation fails | Controller-dependent lifecycle commands remain blocked; the mux is not configured from a guessed count. | Resolve the Controller/protocol problem before retrying TX control. |
 | Mux control socket unavailable | Mux state is `ERROR`; the system is degraded and no current SPI-streaming claim is valid. | Check `fmheadend-muxd.service`, its journal, runtime-directory settings, and transport configuration. |
@@ -192,7 +192,7 @@ indicator appears only after mock transport has been observed.
 | Symptom | First useful check | Next step |
 |---|---|---|
 | Backend or mux service failed | `systemctl status fmheadendd.service fmheadend-muxd.service` | Read `journalctl -u` output for the failing service and correct its startup setting. |
-| Dashboard shows Controller unavailable | System page and `GET /api/v1/status` | Check I2C device/address and Controller power; see the [Controller protocol](controller-protocol.md). |
+| Dashboard shows Controller unavailable | System page and `GET /api/v1/status` | Check UART device and Controller power; see the [Controller protocol](controller-protocol.md). |
 | Mux is `ERROR` or no SPI frames advance | System page: mux state, transport, errors, and frame counters | Check `fmheadend-muxd.service`, its runtime directory, SPI device, and mux CLI settings in [Configuration](configuration.md). |
 | TX refuses to START | TX card source/error text and saved TX configuration | Ensure the TX is physical, enabled, frequency-configured, and has ready analog or digital audio. |
 | `LOCAL_DISCOVERY_PENDING` persists | Source status and `fmheadendd` journal | Verify the mount/path is responsive and readable; test the Source configuration. |

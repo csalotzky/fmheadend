@@ -84,7 +84,7 @@ flowchart TB
     FramePump -->|"multiplexed PCM over SPI"| Firmware
     Core --> ControllerIO
     RDS --> ControllerIO
-    ControllerIO <-->|"I2C control, RDS and status"| Firmware
+    ControllerIO <-->|"UART control, RDS and status"| Firmware
     Firmware --> I2S --> Transmitters
     Firmware -->|"RF and RDS control"| Transmitters
     Analog -->|"direct analog audio"| Transmitters
@@ -178,7 +178,7 @@ flowchart TB
             Cache["Immutable status snapshot"]
         end
     end
-    Controller["Controller firmware<br/>I2C commands, status and RDS FIFO"]
+    Controller["Controller firmware<br/>UART commands, status and RDS FIFO"]
     Muxd["fmheadend-muxd<br/>control socket"]
 
     UI <-->|"HTTP"| API
@@ -192,7 +192,7 @@ flowchart TB
     SourceRuntime --> RdsInputs
     Control --> RdsPolicy
     RdsInputs --> RdsPolicy -->|"RDS FIFO commands"| ControllerClient
-    ControllerClient <-->|"I2C"| Controller
+    ControllerClient <-->|"UART"| Controller
     MuxClient <-->|"Unix control socket"| Muxd
     ControllerClient -->|"parsed observations"| Observed
     Muxd --> MuxRuntime
@@ -203,7 +203,7 @@ flowchart TB
     Aggregate --> Cache -->|"cached status"| API
 ```
 
-REST handlers do not manipulate GStreamer, SQLite internals, I2C or SPI directly. Configuration and lifecycle calls enter the control executor; Source workers and muxd retain ownership of their data-plane resources. Mux control uses a separate newline-delimited JSON socket. The backend never opens the SPI device.
+REST handlers do not manipulate GStreamer, SQLite internals, UART or SPI directly. Configuration and lifecycle calls enter the control executor; Source workers and muxd retain ownership of their data-plane resources. Mux control uses a separate newline-delimited JSON socket. The backend never opens the SPI device.
 
 RDS content policy lives on the host. The backend selects effective RadioText, encodes RDS groups, schedules PS/RT/AF/ECC content and refills the Controller using reported FIFO space. The Controller accepts complete groups into per-TX FIFOs and handles hardware delivery. An `RDS_PUSH` acknowledgment proves FIFO acceptance, not RF transmission.
 
@@ -233,7 +233,7 @@ documents remain excluded and logged; storage failures remain explicit API error
 
 | Layer | Owner | Examples | Lifetime |
 |---|---|---|---|
-| Startup configuration | systemd environment / CLI | I2C device and address, HTTP listener, mux runtime directory, region | Process lifetime |
+| Startup configuration | systemd environment / CLI | Controller transport and device, HTTP listener, mux runtime directory, region | Process lifetime |
 | Persistent application configuration | SQLite | Sources, eight Modulators, `enabled`, `global_stopped`, RDS ownership, default Audio Profile reference | Across restarts |
 | Persistent processing content | Filesystem | Built-in and custom Audio Profile JSON | Across restarts |
 | Desired operating state | Backend runtime derived from persistence | Physical and enabled TX, not held by STOP ALL, with valid configuration | Recomputed during lifecycle and recovery |
@@ -336,8 +336,8 @@ Slow LOCAL discovery remains asynchronous and Source-local. A failed Source does
 | Installation, service files and dependencies | [Installation](installation.md) |
 | CLI options, paths and persistent settings | [Configuration](configuration.md) |
 | Operator actions, status and recovery | [Operations](operations.md) |
-| I2C command framing and Controller responses | [Controller protocol](controller-protocol.md) |
+| UART command framing and Controller responses | [Controller protocol](controller-protocol.md) |
 | RP2354 provisioning, A/B boot and OTA | [RP2354 firmware update](rp2354-firmware-update.md) |
 | Standalone Controller firmware development | [Controller repository README](https://github.com/csalotzky/fmheadend-controller/blob/master/README.md) |
 
-Firmware-update mechanics are outside the runtime diagrams. They share the Controller I2C transport but enter a maintenance flow that stops normal audio/RF operation as described in the firmware update guide.
+Firmware-update mechanics are outside the runtime diagrams. They share the Controller UART transport but enter a maintenance flow that stops normal audio/RF operation as described in the firmware update guide.

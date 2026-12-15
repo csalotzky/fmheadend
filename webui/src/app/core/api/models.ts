@@ -91,6 +91,7 @@ export interface SystemStatus {
   mux_mocked: boolean | null;
   spi_errors: number;
   i2c_errors: number;
+  uart_errors?: number;
   controller_uptime_ms: number | null;
   controller_spi_audio_link_error_count: number | null;
   controller_last_error_code: string | null;

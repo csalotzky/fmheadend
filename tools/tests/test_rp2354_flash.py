@@ -246,7 +246,7 @@ def test_installed_cli_validates_downloaded_pair_before_bus_access(installed_upd
     manifest.write_text(json.dumps(meta))
     command = [str(launcher), '--dry-run', '--device', str(root / 'nonexistent-device'), str(path)]
     result = subprocess.run(command, cwd=root, check=True, capture_output=True, text=True)
-    assert 'Validated' in result.stdout and 'no I2C access' in result.stdout
+    assert 'Validated' in result.stdout and 'no device access' in result.stdout
     meta['build_id'] = '00' * 16
     manifest.write_text(json.dumps(meta))
     result = subprocess.run(command, cwd=root, capture_output=True, text=True)
@@ -278,3 +278,18 @@ def test_busy_poll_does_not_resend_write(monkeypatch):
     result=client._exchange(p.Command.FLASH_UPDATE,255,packet,decode=p.parse_flash_write)
     assert result['accepted']==250
     linux.os.write.assert_called_once()
+
+
+def test_explicit_reboot_ack_is_bound_to_operation_and_build():
+    class Receiver(Fake):
+        def flash_update(self, payload):
+            if payload[0] == F.ACK:
+                assert payload == bytes([F.ACK, self.calls[-1]]) + self.s['build']
+            return super().flash_update(payload)
+
+    receiver = Receiver()
+    receiver.s['explicit_ack'] = True
+    runner(receiver).run(*artifact())
+    assert receiver.calls.count(F.ACK) == 2
+    for op in (F.ACTIVATE, F.CONFIRM):
+        assert receiver.calls[receiver.calls.index(op)+1] == F.ACK

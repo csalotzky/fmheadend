@@ -22,7 +22,8 @@ def test_callable_worker_factory_completes_real_application_lifespan(tmp_path, c
 
 def test_startup_defaults():
     args = app.argument_parser().parse_args([])
-    assert (args.i2c_device, args.controller_i2c_address) == ('/dev/i2c-1', 0x62)
+    assert args.uart_device == '/dev/ttyAMA0'
+    assert (args.i2c_device, args.controller_i2c_address) == (None, 0x62)
     assert (args.host, args.port) == ('0.0.0.0', 8080)
     assert args.controller_status_poll_interval_ms == 1000
     assert args.log_level == 'INFO'
@@ -88,3 +89,16 @@ def test_main_uses_cli_without_reading_persisted_startup_settings(monkeypatch, a
     assert create.call_args.args[0].controller_status_poll_interval_ms == 2500
     assert logging.call_args.kwargs['level'] == 'DEBUG'
     run.assert_called_once_with(create.return_value, host='127.0.0.1', port=8090, log_level='debug', access_log=False)
+
+
+def test_main_selects_uart_by_default(monkeypatch):
+    import uvicorn
+    from fmheadendd.rp2354 import uart_client
+
+    uart = Mock()
+    monkeypatch.setattr('sys.argv', ['fmheadendd'])
+    monkeypatch.setattr(uart_client, 'UartClient', uart)
+    monkeypatch.setattr(app, 'create_app', Mock())
+    monkeypatch.setattr(uvicorn, 'run', Mock())
+    app.main()
+    uart.assert_called_once_with('/dev/ttyAMA0')

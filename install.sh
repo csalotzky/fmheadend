@@ -23,6 +23,7 @@ REBOOT_REQUIRED=no MANUAL_PENDING=no ARCHIVE= TTY=
 LOG_FILE= CURRENT_STEP= STEP=0 TOTAL_STEPS=11
 UI=1 ERROR_UI=2 COLOR= RESET=
 HTTP_HOST=0.0.0.0 HTTP_PORT=8080
+CONTROLLER_TRANSPORT=uart
 SPI_DEVICE=/dev/spidev0.0 SPI_CLOCK_HZ=25000000
 USB_RULE=/etc/udev/rules.d/90-fmheadend-usb-automount.rules
 USB_AUTOMOUNT=no
@@ -197,8 +198,12 @@ collect_network_configuration() {
 parse_arguments() {
     while (($#)); do
         case $1 in
+            --controller-transport)
+                [[ ${2:-} == uart || ${2:-} == i2c ]] || die 'Choose uart or i2c.'
+                CONTROLLER_TRANSPORT=$2
+                shift 2 ;;
             --webui-archive) (($# >= 2)) || die '--webui-archive requires a path'; ARCHIVE=$2; shift 2 ;;
-            -h|--help) say 'Usage: sudo ./install.sh --webui-archive /path/to/fmheadend-webui.tar.gz'; exit 0 ;;
+            -h|--help) say 'Usage: sudo ./install.sh --webui-archive /path/to/fmheadend-webui.tar.gz [--controller-transport uart|i2c]'; exit 0 ;;
             *) die "Unknown option: $1" ;;
         esac
     done
@@ -226,10 +231,10 @@ preflight() {
     init_log
     WORK=$(mktemp -d /tmp/fmheadend-install.XXXXXX)
     local plan
-    plan=$(support hardware "$MODEL_FILE" "$SPI_DEVICE" "$SPI_CLOCK_HZ")
+    plan=$(support hardware "$MODEL_FILE" "$SPI_DEVICE" "$SPI_CLOCK_HZ" "$CONTROLLER_TRANSPORT")
     mapfile -t HARDWARE_PLAN <<< "$plan"
     MODEL=${HARDWARE_PLAN[0]}
-    I2C_DEVICE=${HARDWARE_PLAN[1]}
+    CONTROLLER_DEVICE=${HARDWARE_PLAN[1]}
     RECOMMENDED_PROFILE=${HARDWARE_PLAN[2]}
     support webui "$ARCHIVE" "$WORK/webui"
 }
@@ -241,7 +246,13 @@ detect_installation() {
         HAVE_ENV=yes
         settings=$(support runtime "$CONFIG_DIR/fmheadendd.env" "$DATABASE")
         mapfile -t RUNTIME <<< "$settings"
-        DATABASE=${RUNTIME[0]}; REGION=${RUNTIME[1]}; I2C_DEVICE=${RUNTIME[2]}
+        DATABASE=${RUNTIME[0]}; REGION=${RUNTIME[1]}; CONTROLLER_DEVICE=${RUNTIME[2]}
+        CONTROLLER_TRANSPORT=${RUNTIME[6]}
+        if [[ ${HARDWARE_PLAN[1]:-} != "$CONTROLLER_DEVICE" && -f $MODEL_FILE ]]; then
+            local plan
+            plan=$(support hardware "$MODEL_FILE" "$SPI_DEVICE" "$SPI_CLOCK_HZ" "$CONTROLLER_TRANSPORT")
+            mapfile -t HARDWARE_PLAN <<< "$plan"
+        fi
         EXISTING_PASSWD=${RUNTIME[3]}
         HTTP_HOST=${RUNTIME[4]}; HTTP_PORT=${RUNTIME[5]}
         if [[ -n $EXISTING_PASSWD && ! -f $EXISTING_PASSWD ]]; then
@@ -471,9 +482,9 @@ collect_configuration() {
         say 'and custom profiles are preserved. Boot changes follow your hardware choice.'
     fi
     if [[ -n $LOG_FILE ]]; then
-        printf '\nConfiguration: mode=%s model=%s region=%s profile=%s auth=%s hardware=%s\nDatabase: %s\nWebUI: %s/webui\nI2C: %s\nHTTP: %s:%s\n' \
+        printf '\nConfiguration: mode=%s model=%s region=%s profile=%s auth=%s hardware=%s\nDatabase: %s\nWebUI: %s/webui\nController: %s\nHTTP: %s:%s\n' \
             "$MODE" "$MODEL" "$REGION" "${DEFAULT_PROFILE:-preserved}" "$AUTH" "$HARDWARE" \
-            "$DATABASE" "$SHARE_DIR" "$I2C_DEVICE" "$HTTP_HOST" "$HTTP_PORT" >>"$LOG_FILE"
+            "$DATABASE" "$SHARE_DIR" "$CONTROLLER_DEVICE" "$HTTP_HOST" "$HTTP_PORT" >>"$LOG_FILE"
     fi
     confirm 'Proceed with installation?' no || die 'Installation cancelled.'
 }
@@ -507,12 +518,14 @@ install_dependencies() {
     apt-get update
     say '      OK'
     say '      Installing required packages...'
+    local -a controller_packages=()
+    if [[ $CONTROLLER_TRANSPORT == i2c ]]; then controller_packages=(i2c-tools); fi
     apt-get install -y git ca-certificates build-essential cmake pkg-config python3-dev python3-venv python3-bcrypt \
         libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
         python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
         gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
         gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
-        gstreamer1.0-alsa alsa-utils i2c-tools lsp-plugins-lv2
+        gstreamer1.0-alsa alsa-utils "${controller_packages[@]}" lsp-plugins-lv2
 }
 
 install_account() {
@@ -521,8 +534,10 @@ install_account() {
         useradd --system --gid fmheadend --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin fmheadend
     fi
     local group
-    for group in i2c spi audio; do getent group "$group" >/dev/null || die "Missing device group: $group"; done
-    usermod -aG i2c,spi,audio fmheadend
+    local controller_group=dialout
+    if [[ $CONTROLLER_TRANSPORT == i2c ]]; then controller_group=i2c; fi
+    for group in "$controller_group" spi audio; do getent group "$group" >/dev/null || die "Missing device group: $group"; done
+    usermod -aG "$controller_group,spi,audio" fmheadend
     install -d -o fmheadend -g fmheadend -m 0750 "$DATA_DIR" "$DATA_DIR/audio-profiles/custom"
     install -d -m 0755 "$(dirname "$VENV")" "$CONFIG_DIR" "$SHARE_DIR" "$SHARE_DIR/audio-profiles/default"
 }
@@ -596,8 +611,8 @@ write_environment() {
     if [[ ! -e $CONFIG_DIR/fmheadendd.env ]]; then
         local authentication=
         if [[ $AUTH == yes ]]; then authentication=" --passwd-file $PASSWD_FILE"; fi
-        (set -o noclobber; printf 'FMHEADEND_ARGS="--host %s --port %s --i2c-device %s --region %s --webui-dir %s/webui%s"\n' \
-            "$HTTP_HOST" "$HTTP_PORT" "$I2C_DEVICE" "$REGION" "$SHARE_DIR" "$authentication" > "$CONFIG_DIR/fmheadendd.env")
+        (set -o noclobber; printf 'FMHEADEND_ARGS="--host %s --port %s --controller-transport %s --%s-device %s --region %s --webui-dir %s/webui%s"\n' \
+            "$HTTP_HOST" "$HTTP_PORT" "$CONTROLLER_TRANSPORT" "$CONTROLLER_TRANSPORT" "$CONTROLLER_DEVICE" "$REGION" "$SHARE_DIR" "$authentication" > "$CONFIG_DIR/fmheadendd.env")
         chmod 0644 "$CONFIG_DIR/fmheadendd.env"
     fi
     if [[ ! -e $CONFIG_DIR/muxd.env ]]; then
@@ -618,7 +633,7 @@ initialize_database() {
 configure_hardware() {
     [[ $MODE != upgrade && $HARDWARE == yes ]] || return 0
     local output
-    if output=$(python3 "$SOURCE_DIR/tools/setup_pi.py" 2>&1); then
+    if output=$(python3 "$SOURCE_DIR/tools/setup_pi.py" --controller-transport "$CONTROLLER_TRANSPORT" 2>&1); then
         say "$output"
     else
         say "$output"
@@ -626,7 +641,7 @@ configure_hardware() {
             section 'Raspberry Pi Hardware - Existing Settings'
             say 'setup_pi.py found existing relevant settings; no files were changed.'
             if confirm 'Permit setup_pi.py to replace those settings (with backups)?' no; then
-                output=$(python3 "$SOURCE_DIR/tools/setup_pi.py" --overwrite-existing)
+                output=$(python3 "$SOURCE_DIR/tools/setup_pi.py" --controller-transport "$CONTROLLER_TRANSPORT" --overwrite-existing)
                 say "$output"
             else
                 say 'Hardware configuration skipped; configure it manually before starting services.'
@@ -646,7 +661,7 @@ install_services() {
     systemd-analyze verify "$UNIT_DIR/fmheadend-muxd.service" "$UNIT_DIR/fmheadendd.service"
     systemctl daemon-reload
     systemctl enable fmheadend-muxd.service fmheadendd.service
-    if [[ $MODE != upgrade && ( ! -e $I2C_DEVICE || ! -e /dev/spidev0.0 ) ]]; then MANUAL_PENDING=yes; fi
+    if [[ $MODE != upgrade && ( ! -e $CONTROLLER_DEVICE || ! -e /dev/spidev0.0 ) ]]; then MANUAL_PENDING=yes; fi
     if [[ $REBOOT_REQUIRED == yes || $MANUAL_PENDING == yes ]]; then
         say 'Software installed; services enabled but left stopped pending reboot/hardware preparation.'
         return
@@ -694,7 +709,7 @@ complete_installation() {
         say 'WebUI access (available after reboot):'
     elif [[ $MANUAL_PENDING == yes ]]; then
         say 'Services: Enabled, stopped pending manual hardware preparation'
-        say 'Prepare I2C/SPI, then start both services. Reboot if necessary.'
+        say 'Prepare Controller and SPI, then start both services. Reboot if necessary.'
         say ''
         say 'WebUI access (available after hardware preparation and service startup):'
     else
@@ -730,7 +745,7 @@ complete_installation() {
 offer_reboot() {
     [[ $REBOOT_REQUIRED == yes ]] || return 0
     say ''
-    say 'A reboot is required to activate the new I2C/SPI configuration.'
+    say 'A reboot is required to activate the new Controller and SPI configuration.'
     say ''
     if confirm 'Reboot now?' no; then
         say 'Rebooting now...'

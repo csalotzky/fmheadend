@@ -49,7 +49,7 @@ def shell(tmp_path, script):
     prefix = 'source ' + shlex.quote((ROOT / 'install.sh').as_posix()) + '\n'
     prefix += '\n'.join(key + '=' + shlex.quote(path.as_posix()) for key, path in variables.items())
     prefix += '\npython3() { ' + shlex.quote(Path(sys.executable).as_posix()) + ' "$@" | tr -d "\\r"; }\n'
-    prefix += "TTY=1 MODEL='Test Raspberry Pi' I2C_DEVICE=/dev/i2c-8 RECOMMENDED_PROFILE=default/basic_limiter.json\n"
+    prefix += "TTY=1 MODEL='Test Raspberry Pi' CONTROLLER_DEVICE=/dev/ttyAMA0 RECOMMENDED_PROFILE=default/basic_limiter.json\n"
     # Any unmocked privileged command is a test failure, even on a root CI runner.
     for command in ('apt-get', 'systemctl', 'systemd-analyze', 'runuser', 'groupadd', 'useradd', 'usermod', 'chown', 'udevadm', 'systemd-mount', 'lsblk', 'findmnt'):
         prefix += command + '() { echo "UNEXPECTED PRIVILEGED COMMAND" >&2; return 99; }\n'
@@ -70,7 +70,7 @@ def shell(tmp_path, script):
 def test_model_plan_reuses_setup_pi(tmp_path, model, device, recommended, clock):
     path = tmp_path / 'model'
     path.write_bytes(model.encode() + b'\0')
-    plan = support.hardware_plan(path)
+    plan = support.hardware_plan(path, transport="i2c")
     assert plan[1] == device and plan[2] == f'default/{recommended}.json'
     assert clock in plan[4]
 
@@ -153,7 +153,7 @@ def test_runtime_environment_preserves_backend_selection(tmp_path, monkeypatch, 
     env.write_text(f'FMHEADEND_ARGS="--region 1 --port 8080 {selector}"\n')
     original = env.read_bytes()
     settings = support.runtime_settings(env, tmp_path/'config.db')
-    assert settings[1] == '1' and settings[-1] == '8080'
+    assert settings[1] == '1' and settings[5] == '8080'
     assert env.read_bytes() == original  # Installer reads, never rewrites a rollback selector.
     monkeypatch.setattr(sys, 'platform', 'linux')
     for kind in ('HTTP','LOCAL','PODCAST','ALSA','NETWORK'):
@@ -216,7 +216,7 @@ def test_sqlite_backup_includes_wal_and_preserves_configuration(tmp_path):
 
 
 MENU = '''
-HAVE_ENV=no MODE=fresh MODEL='Raspberry Pi 4' I2C_DEVICE=/dev/i2c-8
+HAVE_ENV=no MODE=fresh MODEL='Raspberry Pi 4' CONTROLLER_DEVICE=/dev/i2c-8
 RECOMMENDED_PROFILE=default/moderate_loud.json
 HARDWARE_PLAN=('Raspberry Pi 4' /dev/i2c-8 default/moderate_loud.json 'Software I2C' 'Fixed core clock')
 support() {
@@ -884,7 +884,7 @@ DATA_DIR="$WORK/not-installed" DATABASE="$WORK/not-installed/fmheadend.db"
 ''' + 'parse_arguments --webui-archive ' + shlex.quote(webui.as_posix()) + '\n' + '''
 plan=$(support hardware "$MODEL_FILE" "$SPI_DEVICE" "$SPI_CLOCK_HZ")
 mapfile -t HARDWARE_PLAN <<< "$plan"
-MODEL=${HARDWARE_PLAN[0]} I2C_DEVICE=${HARDWARE_PLAN[1]} RECOMMENDED_PROFILE=${HARDWARE_PLAN[2]}
+MODEL=${HARDWARE_PLAN[0]} CONTROLLER_DEVICE=${HARDWARE_PLAN[1]} RECOMMENDED_PROFILE=${HARDWARE_PLAN[2]}
 support webui "$ARCHIVE" "$WORK/site"
 detect_installation
 ANSWERS=('' '' n y '' '' '' y) INDEX=0
@@ -920,7 +920,7 @@ write_environment
     assert 'HTTP bind address (default: 0.0.0.0 - all interfaces):' in result.stdout
     env_path = tmp_path / 'config/fmheadendd.env'
     settings = support.runtime_settings(env_path, tmp_path / 'data/headend.db')
-    assert settings[4:] == [expected_host, str(expected_port)]
+    assert settings[4:6] == [expected_host, str(expected_port)]
     # Parse the same arguments systemd passes to the real application.
     from fmheadendd.app import argument_parser
     arguments = shlex.split(shlex.split(env_path.read_text().split('=', 1)[1])[0])
@@ -940,7 +940,7 @@ write_environment
     summary = result.stdout.split('Installation Summary')[1]
     assert 'WebUI port:         8181' in summary
     assert 'HTTP bind:          ::1' in summary
-    assert support.runtime_settings(tmp_path / 'config/fmheadendd.env', tmp_path / 'data/headend.db')[4:] == ['::1', '8181']
+    assert support.runtime_settings(tmp_path / 'config/fmheadendd.env', tmp_path / 'data/headend.db')[4:] == ['::1', '8181', 'uart']
 
 
 def test_network_invalid_inputs_retry_then_persist_valid_choices(tmp_path):
@@ -955,7 +955,7 @@ write_environment
     assert result.returncode == 0, result.stderr
     assert result.stdout.count('Enter a port from 1 to 65535.') == 6
     assert result.stdout.count('Enter a valid IPv4 or IPv6 bind address.') == 5
-    assert support.runtime_settings(tmp_path / 'config/fmheadendd.env', tmp_path / 'data/headend.db')[4:] == ['::1', '8181']
+    assert support.runtime_settings(tmp_path / 'config/fmheadendd.env', tmp_path / 'data/headend.db')[4:] == ['::1', '8181', 'uart']
 
 
 @pytest.mark.parametrize('value', ['0.0.0.0', '127.0.0.1', '192.168.1.42', '::', '::1', 'fd00::1'])
@@ -1348,3 +1348,15 @@ configure_usb_storage
 ''')
     assert result.returncode != 0 and 'USB system/boot disk' in result.stderr
     assert not (tmp_path / 'usb.rules').exists()
+
+
+def test_uart_default_and_legacy_upgrade(tmp_path):
+    board = tmp_path / 'model'
+    board.write_text('Raspberry Pi 4 Model B')
+    plan = support.hardware_plan(board)
+    assert plan[1] == '/dev/ttyAMA0'
+    assert 'I2C' not in ' '.join(plan)
+    env = tmp_path / 'installed.env'
+    env.write_text('FMHEADEND_ARGS="--i2c-device /dev/i2c-8"\n')
+    runtime = support.runtime_settings(env, tmp_path / 'db')
+    assert runtime[2] == '/dev/i2c-8' and runtime[6] == 'i2c'

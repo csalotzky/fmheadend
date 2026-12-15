@@ -19,8 +19,13 @@ trap 'exit 143' TERM
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 version=
+controller_args=()
 while (($#)); do
     case $1 in
+        --controller-transport)
+            [[ ${2:-} == uart || ${2:-} == i2c ]] || die 'Choose uart or i2c.'
+            controller_args=(--controller-transport "$2")
+            shift 2 ;;
         --version)
             (($# >= 2)) && [[ -n $2 && -z $version ]] || die '--version requires one release tag.'
             version=$2
@@ -30,7 +35,7 @@ while (($#)); do
             ;;
         -h|--help)
             cat <<'HELP'
-Usage: bash bootstrap.sh [--version TAG]
+Usage: bash bootstrap.sh [--version TAG] [--controller-transport uart|i2c]
 
 Download the latest published stable FMheadend release, or select an existing
 stable/RC release with --version v1.0.0 or --version v1.0.0-rc1.
@@ -232,5 +237,5 @@ printf '\nStarting FMheadend installer...\n'
 # installer opens /dev/tty itself, including when this script is piped to Bash.
 (
     cd -- "$WORK/source"
-    sudo ./install.sh --webui-archive "$WORK/fmheadend-webui.tar.gz"
+    sudo ./install.sh --webui-archive "$WORK/fmheadend-webui.tar.gz" "${controller_args[@]}"
 )

@@ -97,6 +97,8 @@ import { errorMessage } from '../../core/api/headend-api';
         <h2>Diagnostics</h2>
         @if (runtime(); as status) {
           <dl>
+            <dt>UART errors</dt>
+            <dd>{{ status.uart_errors ?? 0 }}</dd>
             <dt>I2C errors</dt>
             <dd>{{ status.i2c_errors }}</dd>
             <dt>SPI errors</dt>

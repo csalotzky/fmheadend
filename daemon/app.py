@@ -343,7 +343,9 @@ def argument_parser():
     development.add_argument("--experimental-audio-worker", action="store_true",
                              help="Experimental Linux HTTP, LOCAL, PODCAST, ALSA, UDP and RTP audiod backend")
     development.add_argument("--mock-controller", action="store_true", help="Use the high-level mock Controller client")
-    parser.add_argument("--i2c-device", default="/dev/i2c-1", help="Controller I2C device")
+    parser.add_argument("--controller-transport", choices=("uart", "i2c"), help="Controller link (default: uart)")
+    parser.add_argument("--uart-device", default="/dev/ttyAMA0", help="Controller UART, 115200 8N1")
+    parser.add_argument("--i2c-device", help="Controller I2C device")
     parser.add_argument("--controller-i2c-address", type=lambda value: int(value, 0), default=0x62, help="7-bit Controller address, decimal or 0x hex (default: %(default)#x)")
     parser.add_argument("--i2c-timeout-ms", type=int, default=200, help="Controller I2C timeout in ms")
     parser.add_argument("--controller-status-poll-interval-ms", type=positive_interval_ms, default=1000, help="Controller status polling interval in ms")
@@ -441,10 +443,15 @@ def main():
         pipeline_factory = DirectHttpFactory(args.mux_runtime_dir, local=direct_local, podcast=direct_podcast, alsa=direct_alsa, network=direct_network)
         mux_factory = lambda sources: DirectMux(sources, args.mux_runtime_dir)
     try:
-        rp = MockRp2354Client() if args.mock or args.mock_controller else Rp2354Client(
-            args.i2c_device,
-            args.controller_i2c_address,
-            timeout_ms=args.i2c_timeout_ms)
+        transport = args.controller_transport or ("i2c" if args.i2c_device else "uart")
+        if args.mock or args.mock_controller:
+            rp = MockRp2354Client()
+        elif transport == "uart":
+            from .rp2354.uart_client import UartClient
+            rp = UartClient(args.uart_device)
+        else:
+            rp = Rp2354Client(args.i2c_device or "/dev/i2c-1", args.controller_i2c_address,
+                              timeout_ms=args.i2c_timeout_ms)
     except ValueError as exc:
         parser.error(str(exc))
     uvicorn.run(

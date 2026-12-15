@@ -27,27 +27,35 @@ from . import setup_pi
 PLANS = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'daemon' / 'regions.py'))['PLANS']
 
 
-def hardware_plan(model_path, spi_device='/dev/spidev0.0', spi_clock_hz=25000000):
+def hardware_plan(model_path, spi_device='/dev/spidev0.0', spi_clock_hz=25000000, transport='uart'):
     model = setup_pi._read_pi_model(model_path)
     if re.match(r'^Raspberry Pi (?:Zero(?! 2)|1(?:\s|$)|Model [AB]|Compute Module (?:1(?:\s|$)|Rev))', model):
         raise ValueError('This model cannot run the required 64-bit Raspberry Pi OS.')
-    options = setup_pi._options_from_namespace(setup_pi.argument_parser().parse_args([]), model_path)
+    options = setup_pi._options_from_namespace(setup_pi.argument_parser().parse_args(['--controller-transport', str(transport)]), model_path)
     recommendation = ('default/moderate_loud.json' if re.match(r'^Raspberry Pi (?:4|5|400|Compute Module 4)(?:\s|$)', model)
                       else 'default/basic_limiter.json' if 'Zero 2' in model
                       else 'default/basic_wideband.json')
-    device = '/dev/i2c-1' if options.i2c_mode == 'hw' else f'/dev/i2c-{options.i2c_bus}'
-    i2c = (f'Hardware I2C, {options.i2c_speed} Hz' if options.i2c_mode == 'hw'
-           else f'Software I2C, GPIO2/3, bus {options.i2c_bus}, delay {options.i2c_delay_us} us')
-    rows = [('I2C mode', 'Software I2C' if options.i2c_mode == 'sw' else 'Hardware I2C'),
-            ('I2C pins', 'GPIO2 / GPIO3'), ('I2C bus', device)]
-    rows.append(('I2C delay', f'{options.i2c_delay_us} us') if options.i2c_mode == 'sw'
-                else ('I2C speed', f'{options.i2c_speed // 1000} kHz'))
+    if options.uart_overlay:
+        device = '/dev/ttyAMA0'
+        link = 'UART0, GPIO14/15, 115200 8N1'
+        rows = [('Controller', link), ('Serial device', device), ('Serial console', 'Removed from controller port')]
+        if options.uart_overlay == 'miniuart-bt':
+            rows.append(('Bluetooth', 'Enabled on the mini UART (reduced bandwidth)'))
+    else:
+        device = '/dev/i2c-1' if options.i2c_mode == 'hw' else f'/dev/i2c-{options.i2c_bus}'
+        link = (f'Hardware I2C, {options.i2c_speed} Hz' if options.i2c_mode == 'hw'
+               else f'Software I2C, GPIO2/3, bus {options.i2c_bus}, delay {options.i2c_delay_us} us')
+        rows = [('I2C mode', 'Software I2C' if options.i2c_mode == 'sw' else 'Hardware I2C'),
+                ('I2C pins', 'GPIO2 / GPIO3'), ('I2C bus', device)]
+        rows.append(('I2C delay', f'{options.i2c_delay_us} us') if options.i2c_mode == 'sw'
+                    else ('I2C speed', f'{options.i2c_speed // 1000} kHz'))
     rows += [('', ''), ('SPI interface', 'SPI0'), ('SPI device', str(spi_device)),
              ('SPI clock', f'{int(str(spi_clock_hz)) / 1000000:g} MHz'),
              ('SPI buffer', f'{setup_pi.SPI_BUFSIZ} bytes'), ('', ''),
-             ('Core clock', 'Fixed' if options.fix_core_clock else 'Unchanged'),
-             ('I2C module', 'Enabled at boot')]
-    return [model, device, recommendation, i2c,
+             ('Core clock', 'Fixed' if options.fix_core_clock else 'Unchanged')]
+    if not options.uart_overlay:
+        rows.append(('I2C module', 'Enabled at boot'))
+    return [model, device, recommendation, link,
             'Fixed core clock' if options.fix_core_clock else 'Core clock unchanged',
             *(f'  {label + ":":<16} {value}' if label else '' for label, value in rows)]
 
@@ -94,6 +102,7 @@ def runtime_settings(path, default_database):
         raw = values[0]
     args = shlex.split(raw)
     values = {'--database': str(default_database), '--region': '1', '--i2c-device': '/dev/i2c-1',
+              '--uart-device': '/dev/ttyAMA0', '--controller-transport': '',
               '--host': '0.0.0.0', '--port': '8080', '--passwd-file': ''}
     seen = set()
     for index, argument in enumerate(args):
@@ -121,7 +130,11 @@ def runtime_settings(path, default_database):
         raise ValueError(f'{path}: invalid region')
     if not values['--port'].isdigit() or not 1 <= int(values['--port']) <= 65535:
         raise ValueError(f'{path}: invalid HTTP port')
-    return [values[key] for key in ('--database', '--region', '--i2c-device', '--passwd-file', '--host', '--port')]
+    transport = values['--controller-transport'] or ('i2c' if '--i2c-device' in seen else 'uart')
+    if transport not in ('uart', 'i2c'):
+        raise ValueError(f'{path}: invalid controller transport')
+    values['--i2c-device'] = values[f'--{transport}-device']
+    return [values[key] for key in ('--database', '--region', '--i2c-device', '--passwd-file', '--host', '--port')] + [transport]
 
 
 def validate_bind_address(value):

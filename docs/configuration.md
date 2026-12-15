@@ -29,6 +29,8 @@ backend service.
 
 | Option | Default | Description |
 |---|---|---|
+| `--controller-transport MODE` | `uart` | Controller link (`uart` or `i2c`). Match the firmware build. |
+| `--uart-device PATH` | `/dev/ttyAMA0` | UART0, GPIO14/15, 115200 8N1. |
 | `--i2c-device PATH` | `/dev/i2c-1` | Linux I²C adapter used for Controller communication. |
 | `--controller-i2c-address ADDRESS` | `0x62` | 7-bit Controller address in decimal or `0x` hexadecimal form. Overrides the default address. |
 | `--i2c-timeout-ms MS` | `200` | I²C adapter transaction timeout in milliseconds. |
@@ -42,6 +44,20 @@ When a new database is initialized, United States creates Modulators with 75 µs
 preemphasis; the other regions use 50 µs. Changing the region later does not
 rewrite saved preemphasis or frequencies, and does not replace hardware
 frequency validation.
+
+#### Controller transport overrides
+
+For I²C, pass `--controller-transport i2c` to the installer or `tools/setup_pi.py`.
+Use `i2c-tools` and the `i2c` group for manual installs. Setup selects software
+I²C on older models (`/dev/i2c-8`) and hardware I²C on Pi 5 (`/dev/i2c-1`).
+Override with `--i2c-mode sw --i2c-bus 8 --i2c-delay-us 2` or
+`--i2c-mode hw --i2c-speed 100000`. Existing `--i2c-device` arguments select
+I²C unless the transport is explicit.
+
+Certain Broadcom I²C controllers have a [documented clock-stretching issue](https://github.com/raspberrypi/linux/issues/254), also [reported on Raspberry Pi 4](https://github.com/raspberrypi/linux/issues/4884). During FMheadend testing, hardware I²C caused intermittent communication errors on Raspberry Pi 3 and Pi 4. Software I²C avoids this issue.
+
+For OTA, use `--controller-transport i2c --device /dev/i2c-8 --address 0x62`
+with the corresponding adapter and address.
 
 ### 1.3 PCM and mux connection
 
@@ -211,7 +227,7 @@ MUXD_ARGS="--transport spidev --runtime-dir /run/fmheadend"
 
 ```ini
 # /etc/fmheadend/fmheadendd.env
-FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --i2c-device /dev/i2c-1 --region 1 --webui-dir /usr/share/fmheadend/webui"
+FMHEADEND_ARGS="--host 0.0.0.0 --port 8080 --region 1 --webui-dir /usr/share/fmheadend/webui"
 ```
 
 The two runtime-directory values must match. Add paths or hardware-specific
