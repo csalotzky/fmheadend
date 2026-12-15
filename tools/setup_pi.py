@@ -734,7 +734,9 @@ def main(
     else:
         print("Configuration already matches the requested settings; no files changed")
     if options.uart_overlay:
-        print(f"UART0 GPIO14/15, 115200 8N1 ({options.uart_overlay})")
+        print(f"Controller UART: {result.i2c_device} (UART0, GPIO14/15, 115200 8N1)")
+        if options.uart_overlay == "miniuart-bt":
+            print("Onboard Bluetooth: routed to the mini UART (miniuart-bt overlay)")
     elif options.i2c_mode == "hw":
         print(f"I2C configuration: hardware GPIO2/3 at {options.i2c_speed} Hz")
     else:
@@ -753,8 +755,8 @@ def main(
         if options.keep_spi_bufsiz
         else f"spidev.bufsiz: {SPI_BUFSIZ}"
     )
-    label = "UART" if options.uart_overlay else "I2C"
-    print(f"{label} device: {result.i2c_device}")
+    if not options.uart_overlay:
+        print(f"I2C device: {result.i2c_device}")
     print(f"Reboot required: {'yes' if result.reboot_required else 'no'}")
     return 0
 

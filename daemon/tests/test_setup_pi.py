@@ -502,13 +502,16 @@ def test_missing_boot_configuration_layout_is_rejected(tmp_path):
 
 
 @pytest.mark.parametrize("model,overlay", [("4", "miniuart-bt"), ("5", "uart0-pi5")])
-def test_uart_default_preserves_i2c_and_uses_header(tmp_path, model, overlay):
+def test_uart_default_preserves_i2c_and_uses_header(tmp_path, capsys, model, overlay):
     paths = files(tmp_path, "dtparam=i2c_arm=on\n", module_load=None,
                   cmdline="console=ttyAMA0,115200 console=tty1 root=test\n")
     board = model_file(tmp_path, f"Raspberry Pi {model} Model B")
     assert main([], *paths, board) == 0
     config = paths[0].read_text()
     assert f"dtoverlay={overlay}" in config and "enable_uart=1" in config
+    output = capsys.readouterr().out
+    assert "Controller UART: /dev/ttyAMA0 (UART0, GPIO14/15, 115200 8N1)" in output
+    assert ("Onboard Bluetooth: routed to the mini UART" in output) == (model == "4")
     assert "dtparam=i2c_arm=on" in config and "i2c-gpio" not in config
     assert not paths[2].exists()
     assert paths[1].read_text().strip() == "console=tty1 root=test spidev.bufsiz=8192"
