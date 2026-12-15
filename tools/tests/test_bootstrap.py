@@ -80,6 +80,10 @@ class OfflineOpener:
     def open(self, request, timeout):
         assert request.full_url.startswith('https://') and timeout == 60
         assert request.get_header('X-github-api-version') == '2026-03-10'
+        expected_accept = ('application/vnd.github+json'
+                           if request.full_url.startswith('https://api.github.com/')
+                           else 'application/octet-stream')
+        assert request.get_header('Accept') == expected_accept
         work = Path(sys.argv[1])
         if os.name == 'posix':
             assert work.stat().st_mode & 0o777 == 0o700

@@ -166,10 +166,14 @@ try:
         raise ValueError('Unsupported or malformed WebUI asset digest')
     print(tag, flush=True)
 
-    for label, url, path in [('source', source_url, work / 'source.tar.gz'),
-                             ('WebUI', webui_url, work / WEBUI)]:
+    # The GitHub archive API expects its JSON media type even though it
+    # redirects to the tar.gz download. The WebUI is a direct binary asset.
+    for label, url, path, accept in [
+        ('source', source_url, work / 'source.tar.gz', 'application/vnd.github+json'),
+        ('WebUI', webui_url, work / WEBUI, 'application/octet-stream'),
+    ]:
         print(f'Downloading {label}... ', end='', flush=True)
-        download(url, path)
+        download(url, path, accept)
         print('OK', flush=True)
 
     print('Verifying downloads... ', end='', flush=True)
